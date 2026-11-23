@@ -49,6 +49,6 @@ source-repository-package
 -- backported fork due http-5.0
 source-repository-package
     type: git
-    location: https://github.com/sh-agents/wai.git
+    location: https://github.com/simplex-sh/wai.git
     tag: 086672dcff5b6b1e0866819713863ee2dda999a5
     subdir: warp
