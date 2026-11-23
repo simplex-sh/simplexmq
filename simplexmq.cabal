@@ -394,7 +394,6 @@ library
     , crypton-x509 ==1.10.*
     , crypton-x509-store ==1.10.*
     , crypton-x509-validation ==1.10.*
-    , cryptostore ==0.6.*
     , data-default ==0.8.*
     , directory ==1.3.*
     , file-embed >=0.0.10 && <0.1
