@@ -353,7 +353,7 @@ type ALPN = ByteString
 
 connectTLS :: T.TLSParams p => Maybe HostName -> TransportConfig -> p -> Socket -> IO T.Context
 connectTLS host_ TransportConfig {logTLSErrors} params sock =
-  E.bracketOnError (T.contextNew sock params) closeTLS $ \ctx ->
+  E.bracketOnError (T.contextNew sock params) (\ctx -> T.contextClose ctx `catchAll_` pure ()) $ \ctx ->
     logHandshakeErrors (T.handshake ctx) $> ctx
   where
     logHandshakeErrors = if logTLSErrors then (`catchAll` logThrow) else id
