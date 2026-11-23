@@ -189,7 +189,7 @@ createServerX509_ createCA cfgPath x509cfg = do
             <> "[v3]\n\
                \basicConstraints = CA:FALSE\n\
                \keyUsage = digitalSignature, nonRepudiation, keyAgreement\n\
-               \extendedKeyUsage = serverAuth\n"
+               \extendedKeyUsage = serverAuth, clientAuth\n"
         )
 
     saveFingerprint = do

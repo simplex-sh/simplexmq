@@ -7,7 +7,8 @@ To generate fixtures:
 openssl genpkey -algorithm ED448 -out ca.key
 openssl req -new -x509 -days 999999 -config openssl_ca.conf -extensions v3 -key ca.key -out ca.crt
 
-# Server certificate (online)
+# Server certificate (online), also presented as a client certificate by the notification server;
+# to re-issue it with the same key, skip the first command
 openssl genpkey -algorithm ED448 -out server.key
 openssl req -new -config openssl_server.conf -reqexts v3 -key server.key -out server.csr
 openssl x509 -req -days 999999 -extfile openssl_server.conf -extensions v3 -in server.csr -CA ca.crt -CAkey ca.key -CAcreateserial -out server.crt
