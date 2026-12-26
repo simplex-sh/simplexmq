@@ -34,6 +34,7 @@ module Simplex.Messaging.Server.Web.Reports
     processAdminCommand,
     processReport,
     completeReport,
+    webhookBody,
     allowRequest,
     maxShownQueues,
     maxReportLinks,
@@ -42,6 +43,7 @@ module Simplex.Messaging.Server.Web.Reports
     maxAddressReports,
     maxNetworkReports,
     maxCountedClients,
+    maxWebhookBodySize,
     escapeHtml,
   ) where
 
@@ -68,6 +70,7 @@ import Data.Containers.ListUtils (nubOrd)
 import Data.Either (fromRight, isRight, partitionEithers)
 import Data.Functor (($>))
 import Data.Int (Int64)
+import Data.List (find)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as L
 import qualified Data.Map.Strict as M
@@ -296,6 +299,9 @@ reportWebhookRetryInterval = RetryInterval {initialInterval = 5000000, increaseA
 
 reportWebhookTimeout :: Int
 reportWebhookTimeout = 10000000
+
+maxWebhookBodySize :: Int64
+maxWebhookBodySize = 61440
 
 blockedPostLink :: Text
 blockedPostLink = "https://simplex.chat/blog/20250114-simplex-network-large-groups-privacy-preserving-content-moderation.html#preventing-server-abuse-without-compromising-e2e-encryption"
@@ -638,25 +644,28 @@ webhookQueue st rq@ReportedQueue {link} = fmap ((link,) . (linkProfile =<<)) <$>
   where
     linkProfile LinkState {content} = eitherToMaybe =<< content
 
-webhookBody :: QueueReportId -> QueueReport -> [(ContactLink, Maybe LinkContent)] -> J.Value
+webhookBody :: QueueReportId -> QueueReport -> [(ContactLink, Maybe LinkContent)] -> LB.ByteString
 webhookBody rId QueueReport {reason, comment, reportedAt, fromAdmin} queues =
-  J.object
-    [ "report"
-        .= J.object
-          [ "id" .= rId,
-            "queues" .= map queueJSON queues,
-            "reason" .= maybe (J.String "other") toJSON reason,
-            "comment" .= comment,
-            "fromAdmin" .= fromAdmin,
-            "reportedAt" .= roundedToUTCTime reportedAt
-          ]
-    ]
+  fromMaybe (body 0) $ find ((<= maxWebhookBodySize) . LB.length) $ map body [length queues, length queues - 1 .. 1]
   where
+    body profiles =
+      J.encode $
+        J.object
+          [ "report"
+              .= J.object
+                [ "id" .= rId,
+                  "queues" .= (map queueJSON (take profiles queues) <> map (queueJSON . second (const Nothing)) (drop profiles queues)),
+                  "reason" .= maybe (J.String "other") toJSON reason,
+                  "comment" .= comment,
+                  "fromAdmin" .= fromAdmin,
+                  "reportedAt" .= roundedToUTCTime reportedAt
+                ]
+          ]
     queueJSON (link, content_) = J.object $ ("link" .= link) : maybe [] (\c -> ["content" .= c {image = Nothing}]) content_
 
-postWebhook :: ReportWebhook -> J.Value -> IO (Either Text ())
+postWebhook :: ReportWebhook -> LB.ByteString -> IO (Either Text ())
 postWebhook ReportWebhook {webhookRequest, webhookManager, webhookTimeout} body =
-  result <$> timeout webhookTimeout (E.try $ HC.httpNoBody webhookRequest {HC.requestBody = HC.RequestBodyLBS $ J.encode body} webhookManager)
+  result <$> timeout webhookTimeout (E.try $ HC.httpNoBody webhookRequest {HC.requestBody = HC.RequestBodyLBS body} webhookManager)
   where
     result = \case
       Nothing -> Left "timeout"

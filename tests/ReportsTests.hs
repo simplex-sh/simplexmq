@@ -116,6 +116,7 @@ reportsTests = do
   it "should retry webhook calls until they are accepted" $ withMsgStore testSMTStoreConfig testWebhookRetries
   it "should retry webhook calls while the receiver is down" $ withMsgStore testSMTStoreConfig testWebhookReceiverDown
   it "should retry webhook calls that time out" $ withMsgStore testSMTStoreConfig testWebhookTimeout
+  it "should send the profiles of the first links within the size of a webhook call" testWebhookBodySize
   it "should save the unsent mark of a report again before its webhook call" testUnsentMarkRetryLog
   it "should continue webhook calls after restart with store log" $ testWebhookRestart withStoreLog
   describe "memory store" $ do
@@ -921,6 +922,17 @@ testWebhookTimeout st = do
       nextCall calls `shouldReturn` call
       noMoreCalls calls
   unsentReport st `shouldReturn` Nothing
+
+testWebhookBodySize :: HasTestEnv => IO ()
+testWebhookBodySize = do
+  let longText = T.replicate 14000 "a"
+      profile n = LinkContent {displayName = tshow n, fullName = "", shortDescr = Nothing, description = Just longText, image = Just LINotShown, message = Nothing}
+      bodyOf ns = webhookBody 1 (queueReport Nothing "" 1000) $ map (\n -> (testLink n, Just $ profile n)) ns
+      reportOf = reportJson 1 "other" "" False "1970-01-01T00:16:40Z"
+      withProfile n = linkContentJson (testLink n) $ J.object ["displayName" .= tshow n, "fullName" .= ("" :: Text), "description" .= longText]
+  LB.length (bodyOf [1 .. 10]) `shouldSatisfy` (<= maxWebhookBodySize)
+  J.decode (bodyOf [1 .. 10]) `shouldBe` Just (reportOf $ map withProfile [1 .. 4] <> map (linkJson . testLink) [5 .. 10])
+  J.decode (bodyOf [1, 2]) `shouldBe` Just (reportOf $ map withProfile [1, 2])
 
 testUnsentMarkRetryLog :: HasTestEnv => IO ()
 testUnsentMarkRetryLog = withStoreLog $ \st -> do
