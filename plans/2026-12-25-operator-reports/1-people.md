@@ -21,9 +21,9 @@ An operator who handles reports in another tool, such as a help desk, learns of 
 | Place | Change |
 |---|---|
 | Add links | Reason and Comment fields; Review and Block add a report of the operator; a link whose saved link is not updated is shown with the error, and its action and report are kept |
-| Tab "Without links" | after Processed, shown while reports without links exist; each such report with its reason, time, comment, "Operator" mark and "Open report", newest first, in pages of 100 |
+| Tab "Without links" | after Processed, shown while reports without links exist; each such report with its reason, time, comment, "Operator" mark and "Open report", newest first, in pages of 100; the tab row wraps, with "Add links" on a second line at 1280 px; the New list in place of the tab when it has no reports |
 | Reports of a link | a report of the operator is marked "Operator"; each report has the link "Open report" in place of Delete; "Remove from all reports" in place of "Delete all reports" |
-| Report page `#report=<id>` | the heading "Report" and the tab title "SimpleX Chat - Report"; the report, "Delete report", and every link of the report with its actions |
+| Report page `#report=<id>` | the heading "Report" and the tab title "SimpleX Chat - Report"; the report, "Delete report", and every link of the report with its actions; "Back to the list" and "Delete report" lead to the tab "Without links" for a report opened from it, and to New otherwise |
 | Block dialog | the reason of the reports is preselected; a Comment field; every block adds a report of the operator |
 | `/report` | up to 20 links in one report |
 | Admin JSON | `fromAdmin` in each report; one request with all links of Review all, Block all or Block selected |
@@ -55,6 +55,14 @@ Block dialog with the reason Content preselected from the reports of the link:
 Confirmation of "Remove from all reports" for a blocked link:
 
 ![Remove from all reports](images/1-06-remove-from-all-reports.png)
+
+Tab "Without links" with three reports, one of them a report of the operator:
+
+![Without links](images/1-07-without-links-tab.png)
+
+Report page of a report opened from the tab "Without links":
+
+![Report without links](images/1-08-without-links-report-page.png)
 
 ## 4. Flows
 

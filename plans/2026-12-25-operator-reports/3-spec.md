@@ -238,11 +238,16 @@ flowchart LR
   B --> P["Processed #processed"]
   P --> U["Without links #unlinked, while countUnlinked > 0"]
   U --> A["Add links #add"]
-  U -->|Open report| RP["report page #report=id"]
-  RP -->|Delete report| N
+  U -->|"no reports: #new replaces #unlinked"| N
+  U -->|Open report| RU["report page #report=id, reportBack #unlinked"]
+  RU -->|Back to the list, Delete report| U
+  O["any other view, the address, a reload"] --> RN["report page #report=id, reportBack #new"]
+  RN -->|Back to the list, Delete report| N
 ```
 
-The view `#unlinked` is opened with `getUnlinkedReports` and `null`, then with the ID of the last received report, until the shown number of reports, 100 at first, is reached or a page has fewer than 100 reports; "Show <n> more" raises that number by 100, as in the other lists. Each report is shown as on a queue's page, without the mark "New". The tab is left out of the bar when `unlinked` is 0; the view at `#unlinked` then shows "No reports without links."
+The view `#unlinked` is opened with `getUnlinkedReports` and `null`, then with the ID of the last received report, until the shown number of reports, 100 at first, is reached or a page has fewer than 100 reports; "Show <n> more" raises that number by 100, as in the other lists. Each report is shown as on a queue's page, without the mark "New". The tab is left out of the bar when `unlinked` is 0. When the view receives no reports, `#unlinked` is replaced by `#new` with `history.replaceState`, as after "Delete report", and the New list is shown.
+
+`reportBack` is the address of "Back to the list" and of the view after "Delete report", `#new` when the page is loaded. A click on "Open report" in the tab saves the address of that report in `unlinkedReportHash`. At each `hashchange`, `reportBack` is set to `#unlinked` when the new address equals `unlinkedReportHash`, and to `#new` otherwise; then `unlinkedReportHash` is cleared.
 
 Link and profile of a reported queue, for the admin page and for the call (`reportedLinkState`):
 

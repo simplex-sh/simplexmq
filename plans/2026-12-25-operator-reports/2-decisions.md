@@ -51,6 +51,10 @@ Reports:
 - D71 (Q79). The chosen option: when the saved link of a reported queue is not updated after Review or Block on the admin page, that link gets a line in `linkErrors` with the error, shown as for a failed link. The action and its report of the operator are kept, and the further links of the request are linked to the same report. sh, decision page, 2026-12-26.
 - D72 (Q84). The last reported queue number is written at compaction as `RQLAST`, as `RLAST` is for reports, and the next reported queue gets a number above it after a restart. At the export from PostgreSQL, the last value of the sequence of `reported_queues` is written the same way; at the import, that sequence is set above it. In either store, the number of a deleted reported queue is not given to another queue. sh, decision page, 2026-12-26.
 - D73 (Q58). At the import of a store log into PostgreSQL, the numbers of reported queues are kept, as the IDs of reports are. sh, decision page, 2026-12-26.
+- D88. On a report page opened from the tab "Without links", "Back to the list" and the view after "Delete report" are `#unlinked`. On a report page opened in any other way, also by its address or after a reload, they are New (D58, D61). sh, conversation, 2026-12-26.
+- D89. When `#unlinked` is opened or shown without reports, the New list is opened in its place, and the address is replaced by `#new`. sh, conversation, 2026-12-26.
+- D90. The tab row wraps with "Without links (n)": at 1280 px, "Add links" is on a second line. sh, conversation, 2026-12-26.
+- D91. A saved link that is not updated after Review or Block is shown with the store error text, as other store errors of the admin page (D71). sh, conversation, 2026-12-26.
 
 Webhook:
 
