@@ -472,9 +472,15 @@ instance StoreQueueClass q => QueueStoreClass q (STMQueueStore q) where
     where
       withQueues (r, rqIds) = (r,) . map fst . catMaybes <$> mapM (`TM.lookup` reports st) (S.toList rqIds)
 
-  getReportCounts :: STMQueueStore q -> IO (Either ErrorType ReportCounts)
-  getReportCounts st = Right . foldl' addReportCount noReportCounts . map (reportList . fst) . M.elems <$> readTVarIO (reports st)
+  getUnlinkedReports :: STMQueueStore q -> Maybe QueueReportId -> Int -> IO (Either ErrorType [(QueueReportId, QueueReport)])
+  getUnlinkedReports st before_ n = Right . take n . unlinked . maybe id (\rId -> fst . M.split rId) before_ <$> readTVarIO (storedReports st)
     where
+      unlinked rs = [(rId, r) | (rId, (r, rqIds)) <- M.toDescList rs, S.null rqIds]
+
+  getReportCounts :: STMQueueStore q -> IO (Either ErrorType ReportCounts)
+  getReportCounts st = Right <$> atomically (reportCounts <$> readTVar (reports st) <*> readTVar (storedReports st))
+    where
+      reportCounts rqs rs = (foldl' addReportCount noReportCounts $ map (reportList . fst) $ M.elems rqs) {countUnlinked = M.size $ M.filter (S.null . snd) rs}
       addReportCount c = \case
         RLNew -> c {countNew = countNew c + 1}
         RLReview -> c {countReview = countReview c + 1}

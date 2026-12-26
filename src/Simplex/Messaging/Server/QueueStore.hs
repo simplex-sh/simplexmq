@@ -207,12 +207,13 @@ data ReportCounts = ReportCounts
     countReview :: Int,
     countReported :: Int,
     countBlocked :: Int,
-    countProcessed :: Int
+    countProcessed :: Int,
+    countUnlinked :: Int
   }
   deriving (Eq, Show)
 
 noReportCounts :: ReportCounts
-noReportCounts = ReportCounts 0 0 0 0 0
+noReportCounts = ReportCounts 0 0 0 0 0 0
 
 reportList :: ReportedQueue -> ReportList
 reportList ReportedQueue {reportStatus, newReportCount} = case reportStatus of

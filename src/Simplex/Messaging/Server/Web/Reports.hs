@@ -167,6 +167,7 @@ data SessionCommand
   = ACGetList ReportList (Maybe (SystemSeconds, ReportedQueueId))
   | ACGetReports ReportedQueueId
   | ACGetReport QueueReportId
+  | ACGetUnlinkedReports (Maybe QueueReportId)
   | ACGetLinks [ContactLink]
   | ACAddLinks (NonEmpty ContactLink) (Maybe BlockingReason) Text
   | ACReview ReportedQueueId
@@ -186,6 +187,7 @@ data AdminResponse
   | ARLinks ReportCounts [AdminLink] (Maybe Int)
   | ARReports AdminLink [(QueueReportId, QueueReport)] (Maybe Int)
   | ARReport (QueueReportId, QueueReport) [AdminLink] (Maybe Int)
+  | ARUnlinkedReports ReportCounts [(QueueReportId, QueueReport)] (Maybe Int)
   | ARLinkErrors [(ContactLink, AdminError)]
   | AROk
   | ARError AdminError
@@ -426,6 +428,7 @@ processAdminCommand w env addr token_ = \case
         storeResult (getReport @(StoreQueue s) qs reportId) >>= \case
           Just (r, rqs) -> ARReport (reportId, r) <$> mapM (storeResult . reportedLink st) rqs <*> blocksLeft
           Nothing -> throwE AENotFound
+      ACGetUnlinkedReports before_ -> ARUnlinkedReports <$> storeResult (getReportCounts @(StoreQueue s) qs) <*> storeResult (getUnlinkedReports @(StoreQueue s) qs before_ maxShownQueues) <*> blocksLeft
       ACGetLinks ls -> linksResponse =<< mapM adminLink ls
       ACAddLinks links reason comment -> addLinksReport links comment $ LAReview reason
       ACReview rqId -> do

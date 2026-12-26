@@ -134,6 +134,7 @@ reportsTests = do
     it "should keep unsent reports in database after restart" $ testUnsentReportsRestart withPostgresStore
     it "should save the unsent mark of a report again in database before its webhook call" testUnsentMarkRetryDB
     it "should return the error of the saved link after the link is reviewed" testSavedLinkError
+    it "should list a dropped report without links while it is locked" testKeptDroppedReport
     it "should export the number of the deleted newest reported queue" testLastReportedQueueExport
     it "should continue webhook calls after restart with database" $ testWebhookRestart withPostgresStore
     serverTests postgresStoreType
@@ -144,6 +145,7 @@ reportsTests = do
       it "should move queues between report lists" $ withMsgStore c testReportLists
       it "should delete reports and remove queues from reports" $ withMsgStore c testDeleteReports
       it "should link one report to several queues" $ withMsgStore c testSharedReports
+      it "should list reports without links newest first" $ withMsgStore c testUnlinkedReports
       it "should count a report made before the status change as not new" $ withMsgStore c testLinkAfterStatus
       it "should delete a report while it is linked to other queues" $ withMsgStore c testDeleteWhileLinked
       it "should return the oldest unsent report until it is sent or deleted" $ withMsgStore c testUnsentReports
@@ -252,6 +254,9 @@ reportedQueueIdOf st rId =
 queueReports :: forall s. MsgStoreClass s => s -> ReportedQueueId -> IO [(QueueReportId, QueueReport)]
 queueReports st = storeResult . getQueueReports @(StoreQueue s) (queueStore st)
 
+unlinkedReports :: forall s. MsgStoreClass s => s -> Maybe QueueReportId -> IO [(QueueReportId, QueueReport)]
+unlinkedReports st before_ = storeResult $ getUnlinkedReports @(StoreQueue s) (queueStore st) before_ 100
+
 reportReasonOf :: forall s. MsgStoreClass s => s -> ReportedQueueId -> IO (Maybe BlockingReason)
 reportReasonOf st = storeResult . getReportReason @(StoreQueue s) (queueStore st)
 
@@ -305,8 +310,9 @@ reportLists :: forall s. MsgStoreClass s => s -> IO [(ReportList, [ReportedQueue
 reportLists st = do
   lists <- forM [minBound .. maxBound] $ \l -> (l,) . map (\ReportedQueue {reportedQueueId} -> reportedQueueId) <$> storeResult (getReportedQueues @(StoreQueue s) (queueStore st) l Nothing 100)
   counts <- storeResult $ getReportCounts @(StoreQueue s) (queueStore st)
+  unlinked <- unlinkedReports st Nothing
   let listLength l = maybe 0 length $ lookup l lists
-  counts `shouldBe` ReportCounts {countNew = listLength RLNew, countReview = listLength RLReview, countReported = listLength RLReported, countBlocked = listLength RLBlocked, countProcessed = listLength RLProcessed}
+  counts `shouldBe` ReportCounts {countNew = listLength RLNew, countReview = listLength RLReview, countReported = listLength RLReported, countBlocked = listLength RLBlocked, countProcessed = listLength RLProcessed, countUnlinked = length unlinked}
   pure $ filter (not . null . snd) lists
 
 setStatus :: forall s. MsgStoreClass s => s -> ReportedQueueId -> ReportStatus -> Int64 -> IO ()
@@ -403,6 +409,8 @@ testAdminJSON = do
           (ACGetList RLReported $ Just (seconds 1000, 5), command "getList" [J.toJSON ("reported" :: Text), J.toJSON [1000 :: Int, 5]]),
           (ACGetReports 5, command "getReports" (5 :: Int)),
           (ACGetReport 7, command "getReport" (7 :: Int)),
+          (ACGetUnlinkedReports Nothing, command "getUnlinkedReports" J.Null),
+          (ACGetUnlinkedReports $ Just 7, command "getUnlinkedReports" (7 :: Int)),
           (ACGetLinks [l], command "getLinks" [linkStr]),
           (ACAddLinks (l :| []) (Just BRSpam) "comment", command "addLinks" [J.toJSON [linkStr], J.toJSON ("spam" :: Text), J.toJSON ("comment" :: Text)]),
           (ACAddLinks (l :| [l']) Nothing "", command "addLinks" [J.toJSON [linkStr, linkStr'], J.Null, J.toJSON ("" :: Text)]),
@@ -448,9 +456,11 @@ testAdminJSON = do
       ]
   J.toJSON (adminReport (Just BRSpam) 1000) `shouldBe` J.object ["reason" .= ("spam" :: Text), "comment" .= ("" :: Text), "reportedAt" .= (1000 :: Int), "fromAdmin" .= True]
   J.toJSON (queueReport Nothing "comment" 999) `shouldBe` J.object ["comment" .= ("comment" :: Text), "reportedAt" .= (999 :: Int), "fromAdmin" .= False]
-  J.toJSON (ARLinks noReportCounts {countNew = 1, countReview = 2} [] (Just 3)) `shouldBe` command "links" (J.toJSON [J.object ["new" .= (1 :: Int), "review" .= (2 :: Int), "reported" .= (0 :: Int), "blocked" .= (0 :: Int), "processed" .= (0 :: Int)], J.toJSON ([] :: [Int]), J.toJSON (3 :: Int)])
-  J.toJSON (ARLinks noReportCounts [] Nothing) `shouldBe` command "links" (J.toJSON [J.object ["new" .= (0 :: Int), "review" .= (0 :: Int), "reported" .= (0 :: Int), "blocked" .= (0 :: Int), "processed" .= (0 :: Int)], J.toJSON ([] :: [Int]), J.Null])
+  J.toJSON (ARLinks noReportCounts {countNew = 1, countReview = 2} [] (Just 3)) `shouldBe` command "links" (J.toJSON [J.object ["new" .= (1 :: Int), "review" .= (2 :: Int), "reported" .= (0 :: Int), "blocked" .= (0 :: Int), "processed" .= (0 :: Int), "unlinked" .= (0 :: Int)], J.toJSON ([] :: [Int]), J.toJSON (3 :: Int)])
+  J.toJSON (ARLinks noReportCounts [] Nothing) `shouldBe` command "links" (J.toJSON [J.object ["new" .= (0 :: Int), "review" .= (0 :: Int), "reported" .= (0 :: Int), "blocked" .= (0 :: Int), "processed" .= (0 :: Int), "unlinked" .= (0 :: Int)], J.toJSON ([] :: [Int]), J.Null])
   J.toJSON (ARReport (8, adminReport (Just BRSpam) 1000) [] Nothing) `shouldBe` command "report" (J.toJSON [J.toJSON [J.toJSON (8 :: Int), J.toJSON (adminReport (Just BRSpam) 1000)], J.toJSON ([] :: [Int]), J.Null])
+  J.toJSON (ARUnlinkedReports noReportCounts {countUnlinked = 1} [(8, adminReport (Just BRSpam) 1000)] (Just 3))
+    `shouldBe` command "unlinkedReports" (J.toJSON [J.object ["new" .= (0 :: Int), "review" .= (0 :: Int), "reported" .= (0 :: Int), "blocked" .= (0 :: Int), "processed" .= (0 :: Int), "unlinked" .= (1 :: Int)], J.toJSON [J.toJSON [J.toJSON (8 :: Int), J.toJSON (adminReport (Just BRSpam) 1000)]], J.toJSON (3 :: Int)])
   J.toJSON (ARLinkErrors [(l, AEList RLBlocked), (l', AEQuota 3)]) `shouldBe` command "linkErrors" [J.toJSON [J.toJSON linkStr, command "list" ("blocked" :: Text)], J.toJSON [J.toJSON linkStr', command "quota" (3 :: Int)]]
   J.toJSON (ARLinkErrors []) `shouldBe` command "linkErrors" ([] :: [Int])
   J.toJSON (ARError $ AEComment 1000) `shouldBe` command "error" (command "comment" (1000 :: Int))
@@ -462,6 +472,8 @@ testAdminJSON = do
       ARReports adminLink [] Nothing,
       ARReport (7, queueReport (Just BRSpam) "comment" 1000) [adminLink] (Just 3),
       ARReport (8, adminReport Nothing 1001) [] Nothing,
+      ARUnlinkedReports noReportCounts {countUnlinked = 2} [(8, adminReport Nothing 1001), (7, queueReport (Just BRSpam) "comment" 1000)] (Just 3),
+      ARUnlinkedReports noReportCounts [] Nothing,
       ARLinkErrors [(l, AENotFound), (l', AEStore AUTH)],
       ARLinkErrors [],
       AROk,
@@ -694,11 +706,34 @@ testSharedReports st = do
   storeResult $ removeFromReports @(StoreQueue s) qs rq2
   reportedQueue st rq2 `shouldReturn` Nothing
   reportQueues st operatorId `shouldReturn` Just (operatorReport, [rq1])
+  unlinkedReports st Nothing `shouldReturn` []
   storeResult $ removeFromReports @(StoreQueue s) qs rq1
   reportQueues st operatorId `shouldReturn` Just (operatorReport, [])
+  unlinkedReports st Nothing `shouldReturn` [(operatorId, operatorReport)]
+  unlinkedReports st (Just operatorId) `shouldReturn` []
+  countUnlinked <$> storeResult (getReportCounts @(StoreQueue s) qs) `shouldReturn` 1
   storeResult $ deleteQueueReport @(StoreQueue s) qs operatorId
   reportQueues st operatorId `shouldReturn` Nothing
+  unlinkedReports st Nothing `shouldReturn` []
+  countUnlinked <$> storeResult (getReportCounts @(StoreQueue s) qs) `shouldReturn` 0
   reportLists st `shouldReturn` []
+
+testUnlinkedReports :: forall s. (HasTestEnv, MsgStoreClass s) => s -> IO ()
+testUnlinkedReports st = do
+  g <- C.newRandom
+  qrs <- forM [1 .. 4] $ newQueue st g
+  let qs = queueStore st
+      report n = queueReport (Just BRSpam) (tshow n) (1000 + fromIntegral n)
+  reportIds <- forM (zip [1 ..] qrs) $ \(n, (q, _)) -> addReport st q (testLink n) $ report n
+  forM_ (take 3 qrs) $ \(q, _) -> storeResult . removeFromReports @(StoreQueue s) qs =<< reportedQueueIdOf st (recipientId q)
+  let unlinked = reverse $ zip (take 3 reportIds) $ map report [1 .. 3 :: Int]
+  unlinkedReports st Nothing `shouldReturn` unlinked
+  unlinkedReports st (Just $ reportIds !! 1) `shouldReturn` take 1 (drop 2 unlinked)
+  storeResult (getUnlinkedReports @(StoreQueue s) qs Nothing 2) `shouldReturn` take 2 unlinked
+  map fst <$> reportLists st `shouldReturn` [RLNew]
+  forM_ (take 3 reportIds) $ storeResult . deleteQueueReport @(StoreQueue s) qs
+  unlinkedReports st Nothing `shouldReturn` []
+  countUnlinked <$> storeResult (getReportCounts @(StoreQueue s) qs) `shouldReturn` 0
 
 testDeleteWhileLinked :: forall s. (HasTestEnv, MsgStoreClass s) => s -> IO ()
 testDeleteWhileLinked st = do
@@ -1362,6 +1397,23 @@ testSavedLinkError = withReportsServer postgresStoreType $ \env w -> withLinkAge
   fmap (\rq@ReportedQueue {link} -> (link, reportList rq)) <$> reportedQueue st contactRq `shouldReturn` Just (full, RLReview)
   where
     failLinkUpdate = "CREATE FUNCTION fail_link_update() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'link not saved'; END $$; CREATE TRIGGER fail_link_update BEFORE UPDATE OF link ON reported_queues FOR EACH ROW EXECUTE FUNCTION fail_link_update()"
+
+testKeptDroppedReport :: HasTestEnv => IO ()
+testKeptDroppedReport = withMsgStore testPostgresStoreConfig $ \st -> do
+  g <- C.newRandom
+  (q, _) <- newQueue st g 1
+  let qs = queueStore st
+      oldest = queueReport Nothing "1" 1001
+  oldestId : _ <- forM [1 .. maxQueueReports] $ \i -> addReport st q (testLink 1) $ queueReport Nothing (tshow i) (1000 + fromIntegral i)
+  withTransaction (dbStore qs) $ \db -> do
+    DB.query db "SELECT queue_report_id FROM queue_reports WHERE queue_report_id = ? FOR UPDATE" (Only oldestId) `shouldReturn` [Only oldestId]
+    addReport_ st q (testLink 1) $ queueReport Nothing "added" 2000
+  reportQueues st oldestId `shouldReturn` Just (oldest, [])
+  unlinkedReports st Nothing `shouldReturn` [(oldestId, oldest)]
+  countUnlinked <$> storeResult (getReportCounts @PostgresQueue qs) `shouldReturn` 1
+  storeResult $ deleteQueueReport @PostgresQueue qs oldestId
+  unlinkedReports st Nothing `shouldReturn` []
+  countUnlinked <$> storeResult (getReportCounts @PostgresQueue qs) `shouldReturn` 0
 
 withServerDB :: HasTestEnv => (DB.Connection -> IO a) -> IO ()
 withServerDB action = bracket connect DB.close $ void . action

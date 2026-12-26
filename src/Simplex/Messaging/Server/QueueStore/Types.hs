@@ -61,6 +61,7 @@ class StoreQueueClass q => QueueStoreClass q s where
   getQueueReports :: s -> ReportedQueueId -> IO (Either ErrorType [(QueueReportId, QueueReport)])
   getReportReason :: s -> ReportedQueueId -> IO (Either ErrorType (Maybe BlockingReason))
   getReport :: s -> QueueReportId -> IO (Either ErrorType (Maybe (QueueReport, [ReportedQueue])))
+  getUnlinkedReports :: s -> Maybe QueueReportId -> Int -> IO (Either ErrorType [(QueueReportId, QueueReport)])
   getReportCounts :: s -> IO (Either ErrorType ReportCounts)
   deleteQueueReport :: s -> QueueReportId -> IO (Either ErrorType ())
   removeFromReports :: s -> ReportedQueueId -> IO (Either ErrorType ())

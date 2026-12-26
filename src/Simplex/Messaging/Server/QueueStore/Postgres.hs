@@ -554,6 +554,19 @@ instance StoreQueueClass q => QueueStoreClass q (PostgresQueueStore q) where
       maybeFirstRow id (DB.query db "SELECT reason, comment, reported_at, from_admin FROM queue_reports WHERE queue_report_id = ?" (Only rId))
         >>= mapM (\r -> (r,) <$> DB.query db (reportedQueueQuery <> " WHERE reported_queue_id IN (SELECT reported_queue_id FROM queue_report_queues WHERE queue_report_id = ?) ORDER BY reported_queue_id") (Only rId))
 
+  getUnlinkedReports :: PostgresQueueStore q -> Maybe QueueReportId -> Int -> IO (Either ErrorType [(QueueReportId, QueueReport)])
+  getUnlinkedReports st before_ n =
+    E.uninterruptibleMask_ $ runExceptT $ withDB' "getUnlinkedReports" st $ \db ->
+      map (\(Only rId :. r) -> (rId, r)) <$> case before_ of
+        Nothing -> DB.query db (unlinkedQuery "") (Only n)
+        Just rId -> DB.query db (unlinkedQuery " AND r.queue_report_id < ?") (rId, n)
+    where
+      unlinkedQuery cond =
+        "SELECT r.queue_report_id, r.reason, r.comment, r.reported_at, r.from_admin FROM queue_reports r WHERE "
+          <> unlinkedReportCond
+          <> cond
+          <> " ORDER BY r.queue_report_id DESC LIMIT ?"
+
   getReportCounts :: PostgresQueueStore q -> IO (Either ErrorType ReportCounts)
   getReportCounts st =
     E.uninterruptibleMask_ $ runExceptT $ withDB' "getReportCounts" st $ \db -> do
@@ -570,7 +583,8 @@ instance StoreQueueClass q => QueueStoreClass q (PostgresQueueStore q) where
             FROM reported_queues
           |]
           (RSNew, RSReview, RSDismissed, RSUnblocked, RSBlocked BRSpam, RSBlocked BRContent, RSDismissed, RSUnblocked)
-      pure ReportCounts {countNew, countReview, countReported, countBlocked, countProcessed}
+      [Only countUnlinked] <- DB.query_ db $ "SELECT COUNT(1) FROM queue_reports r WHERE " <> unlinkedReportCond
+      pure ReportCounts {countNew, countReview, countReported, countBlocked, countProcessed, countUnlinked}
 
   deleteQueueReport :: PostgresQueueStore q -> QueueReportId -> IO (Either ErrorType ())
   deleteQueueReport st rId =
@@ -688,6 +702,9 @@ setReportStatusQuery =
   "UPDATE reported_queues SET report_status = ?, status_at = ?, new_report_count = 0, status_report_id = ("
     <> lastReportIdQuery
     <> ") WHERE reported_queue_id = ? RETURNING status_report_id, report_count"
+
+unlinkedReportCond :: Query
+unlinkedReportCond = "NOT EXISTS (SELECT 1 FROM queue_report_queues l WHERE l.queue_report_id = r.queue_report_id)"
 
 lastReportIdQuery :: Query
 lastReportIdQuery = "SELECT CASE WHEN is_called THEN last_value ELSE last_value - 1 END FROM queue_reports_queue_report_id_seq"

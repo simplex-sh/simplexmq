@@ -330,14 +330,14 @@
 
   const reportText = ({reason, reportedAt, fromAdmin}) => `${fromAdmin ? "Operator · " : ""}${reasonText(reason)} · ${timeText(reportedAt)}`
 
-  const reportView = (reported, [reportId, report]) => {
-    const isNew = reportId > reported.statusReportId
-    return h("li", {tabindex: "-1"},
+  const reportItem = (isNew, [reportId, report]) =>
+    h("li", {tabindex: "-1"},
       h("div", {class: "reports-item"},
         h("span", {class: "reports-meta"}, isNew ? h("strong", {class: "reports-new"}, "New") : null, `${isNew ? " · " : ""}${reportText(report)}`),
         h("a", {href: "#report=" + reportId}, "Open report")),
       report.comment ? h("span", {class: "reports-comment"}, report.comment) : null)
-  }
+
+  const reportView = (reported, r) => reportItem(r[0] > reported.statusReportId, r)
 
   const entryView = (l, {addView = false, reports = null, selection = null} = {}) => {
     const {link, linkState, reported} = l
@@ -389,7 +389,7 @@
         if (location.hash === "#" + id) run(async () => {})
       }}, text)
     return h("div", {class: "reports-admin-bar"},
-      h("nav", {class: "reports-tabs"}, LISTS.map((l) => tab(l, `${LIST_TITLES[l]} (${counts[l]})`)), tab("add", "Add links")),
+      h("nav", {class: "reports-tabs"}, LISTS.map((l) => tab(l, `${LIST_TITLES[l]} (${counts[l]})`)), counts.unlinked > 0 ? tab("unlinked", `Without links (${counts.unlinked})`) : null, tab("add", "Add links")),
       h("div", {class: "reports-actions"}, blocksLeft === null ? null : h("span", {class: "reports-meta"}, blocksLeftText()), action("Log out", logout)))
   }
 
@@ -417,6 +417,33 @@
         }, links.length)))
       : null
     return [adminBar(counts, list), selection && selection.row, ...(links.length === 0 ? [par("No links in this list.")] : links.map((l) => entryView(l, {selection}))), more].filter(Boolean)
+  }
+
+  const getUnlinkedReports = async () => {
+    let response = await send("getUnlinkedReports", null)
+    const reports = response[1]
+    while (reports.length < listSize && response[1].length === LIST_PAGE) {
+      response = await send("getUnlinkedReports", reports[reports.length - 1][0])
+      reports.push(...response[1])
+    }
+    const [counts, , left] = response
+    return [counts, reports, left]
+  }
+
+  const unlinkedView = async () => {
+    const [counts, reports, left] = await getUnlinkedReports()
+    blocksLeft = left
+    const total = counts.unlinked
+    const more = reports.length >= listSize && total > reports.length
+      ? h("div", {class: "reports-actions"}, h("span", {class: "reports-label"}, `${reports.length} of ${total} reports are shown`), action(`Show ${Math.min(LIST_PAGE, total - reports.length)} more`, () => run(async () => {
+          listSize += LIST_PAGE
+        }, reports.length + 1)))
+      : null
+    return [
+      adminBar(counts, "unlinked"),
+      reports.length === 0 ? par("No reports without links.") : h("article", {class: "reports-entry", tabindex: "-1"}, h("ul", {class: "reports-list"}, reports.map((r) => reportItem(false, r)))),
+      more
+    ].filter(Boolean)
   }
 
   const reportsView = async (id) => {
@@ -524,6 +551,7 @@
   const currentView = () => {
     const view = location.hash.slice(1)
     if (view === "add") return ["Reports", addView()]
+    if (view === "unlinked") return ["Reports", unlinkedView()]
     if (/^reports=\d+$/.test(view)) return ["Reports", reportsView(Number(view.slice("reports=".length)))]
     if (/^report=\d+$/.test(view)) return ["Report", reportPageView(Number(view.slice("report=".length)))]
     return ["Reports", listView(LISTS.includes(view) ? view : "new")]
