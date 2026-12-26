@@ -354,7 +354,8 @@ testStartInvalidAdminSettings = do
       ([("report_webhook", "https://hooks.example.com:/smp")], "Error: [WEB] report_webhook: empty port\n"),
       ([("report_webhook", "https://user:password@hooks.example.com/smp")], "Error: [WEB] report_webhook: userinfo (user:pass@) not allowed; put credentials in the auth setting\n"),
       ([("report_webhook", "http://hooks.example.com/smp"), ("report_webhook_auth", "basic user:password")], "Error: [WEB] report_webhook: http with the auth setting on a non-loopback host not allowed"),
-      ([("report_webhook", "https://hooks.example.com/smp"), ("report_webhook_auth", "basic user")], "Error: [WEB] report_webhook_auth: basic auth expects user:password\n")
+      ([("report_webhook", "https://hooks.example.com/smp"), ("report_webhook_auth", "basic user")], "Error: [WEB] report_webhook_auth: basic auth expects user:password\n"),
+      ([("report_webhook_auth", "basic user:password")], "Error: [WEB] report_webhook_auth is set without report_webhook\n")
     ]
     $ \(settings, message) -> do
       let web = [("http", "8000"), ("static_path", T.pack webPath)] <> settings

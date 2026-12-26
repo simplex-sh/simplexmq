@@ -452,13 +452,16 @@ smpServerCLI_ generateSite serveStaticFiles attachStaticFiles reportsHtml_ cfgPa
               if T.length t < minAdminPageTokenLength || T.any (not . pageTokenChar) t
                 then exitError $ "Error: [WEB] admin_page_token must have " <> show minAdminPageTokenLength <> " characters or more, only letters, digits, - and _"
                 else pure $ encodeUtf8 t
-            reportWebhook <- mapM (newReportWebhook <=< reportWebhookConfig) $ eitherToMaybe $ lookupValue "WEB" "report_webhook" ini
+            reportWebhook <- mapM newReportWebhook =<< reportWebhookConfig
             w <- newReportsWeb started pageHtml (operatorContacts =<< information) adminPassword adminPageToken reportWebhook
             pure (reportsMiddleware w env, reportsWebThreads w $ msgStore env)
-        reportWebhookConfig url = do
-          webhookAuth <- forM (eitherToMaybe $ lookupValue "WEB" "report_webhook_auth" ini) $ either (exitError . ("Error: [WEB] report_webhook_auth: " <>)) pure . parseRpcAuth
-          webhookUrl <- T.unpack url <$ either (exitError . ("Error: [WEB] report_webhook: " <>)) pure (validateUrl url webhookAuth)
-          pure ReportWebhookConfig {webhookUrl, webhookAuth, retryInterval = reportWebhookRetryInterval, webhookTimeout = reportWebhookTimeout}
+        reportWebhookConfig = case (eitherToMaybe $ lookupValue "WEB" "report_webhook" ini, eitherToMaybe $ lookupValue "WEB" "report_webhook_auth" ini) of
+          (Just url, auth_) -> do
+            webhookAuth <- forM auth_ $ either (exitError . ("Error: [WEB] report_webhook_auth: " <>)) pure . parseRpcAuth
+            webhookUrl <- T.unpack url <$ either (exitError . ("Error: [WEB] report_webhook: " <>)) pure (validateUrl url webhookAuth)
+            pure $ Just ReportWebhookConfig {webhookUrl, webhookAuth, retryInterval = reportWebhookRetryInterval, webhookTimeout = reportWebhookTimeout}
+          (Nothing, Just _) -> exitError "Error: [WEB] report_webhook_auth is set without report_webhook"
+          (Nothing, Nothing) -> pure Nothing
         operatorContacts ServerPublicInfo {adminContacts, complaintsContacts} = complaintsContacts <|> adminContacts
         pageTokenChar ch = isAscii ch && isAlphaNum ch || ch == '-' || ch == '_'
         logStats = settingIsOn "STORE_LOG" "log_stats" ini
