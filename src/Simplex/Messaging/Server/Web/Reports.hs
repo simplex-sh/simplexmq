@@ -466,9 +466,11 @@ processAdminCommand w env addr token_ = \case
             [] -> pure (reportId_, [])
             link : ls ->
               runExceptT (addLinkReport link comment' reportId_ action) >>= \case
-                Right reportId -> addLinks (Just reportId) ls
+                Right (reportId, e_) -> maybe id linkError e_ <$> addLinks (Just reportId) ls
                 Left e@(AEQuota _) -> pure (reportId_, [(link, e)])
-                Left e -> second ((link, e) :) <$> addLinks reportId_ ls
+                Left e -> linkError e <$> addLinks reportId_ ls
+              where
+                linkError e = second ((link, e) :)
       when (T.length comment' > maxCommentLength) $ throwE $ AEComment maxCommentLength
       (reportId_, errors) <- liftIO $ addLinks Nothing $ L.toList links
       liftIO $ mapM_ (completeReport st $ reportWebhook w) reportId_
@@ -478,13 +480,13 @@ processAdminCommand w env addr token_ = \case
         Right qr@(q, _) -> do
           checkQueue qr
           reportId <- addOperatorReport q link reason comment reportId_ status
-          reportId <$ liftIO (updateReportedLink st q link)
+          (reportId,) . either (Just . storeError) (const Nothing) <$> liftIO (updateReportedLink st q link)
         Left AUTH ->
           linkReportedQueue link >>= \case
             Just ReportedQueue {queueRecipientId = Just rId, link = rqLink} -> do
               qr@(q, _) <- storeResult $ getQueueRec st SRecipient rId
               checkQueue qr
-              addOperatorReport q rqLink reason comment reportId_ status
+              (,Nothing) <$> addOperatorReport q rqLink reason comment reportId_ status
             _ -> throwE AENotFound
         Left e -> throwE $ AEStore e
       where

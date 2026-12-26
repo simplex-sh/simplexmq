@@ -92,9 +92,11 @@ import Web.Embedded (embeddedContent)
 import CoreTests.MsgStoreTests (testPostgresStoreCfg, testPostgresStoreConfig)
 import Database.PostgreSQL.Simple (Only (..))
 import qualified Database.PostgreSQL.Simple as DB
-import SMPClient (postgresStoreType)
+import Database.PostgreSQL.Simple.Types (Query (..))
+import SMPClient (postgresStoreType, testServerDBConnstr, testStoreDBOpts)
 import Simplex.Messaging.Agent.Store.Postgres.Common (withTransaction)
 import qualified Simplex.Messaging.Agent.Store.Postgres.Migrations as Migrations
+import Simplex.Messaging.Agent.Store.Postgres.Options (DBOpts (..))
 import Simplex.Messaging.Agent.Store.Shared (Migration (..), MigrationsToRun (..), toDownMigration)
 import Simplex.Messaging.Server.MsgStore.Postgres (PostgresMsgStore, PostgresMsgStoreCfg (..), PostgresQueue)
 import Simplex.Messaging.Server.QueueStore.Postgres (PostgresQueueStore (dbStore), getAllQueueReports)
@@ -131,6 +133,7 @@ reportsTests = do
     it "should add a report of the operator to reported queues without reports at the migration" testOldSchemaMigration
     it "should keep unsent reports in database after restart" $ testUnsentReportsRestart withPostgresStore
     it "should save the unsent mark of a report again in database before its webhook call" testUnsentMarkRetryDB
+    it "should return the error of the saved link after the link is reviewed" testSavedLinkError
     it "should export the number of the deleted newest reported queue" testLastReportedQueueExport
     it "should continue webhook calls after restart with database" $ testWebhookRestart withPostgresStore
     serverTests postgresStoreType
@@ -1340,6 +1343,33 @@ testUnsentMarkRetryDB = withMsgStore testPostgresStoreConfig $ \st -> do
   void $ testUnsentMarkRetry st (execute failSentMark) (execute "DROP TRIGGER fail_sent_mark ON queue_reports; DROP FUNCTION fail_sent_mark()")
   where
     failSentMark = "CREATE FUNCTION fail_sent_mark() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'sent mark not saved'; END $$; CREATE TRIGGER fail_sent_mark BEFORE UPDATE ON queue_reports FOR EACH ROW EXECUTE FUNCTION fail_sent_mark()"
+
+testSavedLinkError :: HasTestEnv => IO ()
+testSavedLinkError = withReportsServer postgresStoreType $ \env w -> withLinkAgent $ \a -> do
+  cmd <- adminLogin w env
+  let st = msgStore env
+  (full, contact) <- createContactLinks a contactData
+  group <- createContactLink a groupData
+  cmd (addLink full Nothing "") `shouldReturn` linksAdded
+  contactRq <- reportedQueueIdOf st =<< queueIdOf st contact
+  cmd (ACDismiss contactRq) `shouldReturn` AROk
+  withServerDB (`DB.execute_` failLinkUpdate)
+  cmd (ACAddLinks (CLShort contact :| [CLShort group]) (Just BRSpam) "") >>= (`shouldSatisfy` \case ARLinkErrors [(l, AEStore (STORE _))] -> l == CLShort contact; _ -> False)
+  withServerDB (`DB.execute_` "DROP TRIGGER fail_link_update ON reported_queues; DROP FUNCTION fail_link_update()")
+  reviewId <- newestReportId st contact
+  newestReportId st group `shouldReturn` reviewId
+  fmap (\(QueueReport {reason, fromAdmin}, rqIds) -> (reason, fromAdmin, length rqIds)) <$> reportQueues st reviewId `shouldReturn` Just (Just BRSpam, True, 2)
+  fmap (\rq@ReportedQueue {link} -> (link, reportList rq)) <$> reportedQueue st contactRq `shouldReturn` Just (full, RLReview)
+  where
+    failLinkUpdate = "CREATE FUNCTION fail_link_update() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'link not saved'; END $$; CREATE TRIGGER fail_link_update BEFORE UPDATE OF link ON reported_queues FOR EACH ROW EXECUTE FUNCTION fail_link_update()"
+
+withServerDB :: HasTestEnv => (DB.Connection -> IO a) -> IO ()
+withServerDB action = bracket connect DB.close $ void . action
+  where
+    connect = do
+      db <- DB.connectPostgreSQL testServerDBConnstr
+      void $ DB.execute_ db $ Query $ "SET search_path TO " <> schema testStoreDBOpts
+      pure db
 
 testLastReportedQueueExport :: HasTestEnv => IO ()
 testLastReportedQueueExport = withMsgStore testPostgresStoreConfig $ \st -> do
