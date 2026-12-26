@@ -432,6 +432,10 @@
 
   const unlinkedView = async () => {
     const [counts, reports, left] = await getUnlinkedReports()
+    if (reports.length === 0) {
+      if (location.hash === "#unlinked") history.replaceState(null, "", "#new")
+      return listView("new")
+    }
     blocksLeft = left
     const total = counts.unlinked
     const more = reports.length >= listSize && total > reports.length
@@ -441,7 +445,7 @@
       : null
     return [
       adminBar(counts, "unlinked"),
-      reports.length === 0 ? par("No reports without links.") : h("article", {class: "reports-entry", tabindex: "-1"}, h("ul", {class: "reports-list"}, reports.map((r) => reportItem(false, r)))),
+      h("article", {class: "reports-entry", tabindex: "-1"}, h("ul", {class: "reports-list"}, reports.map((r) => reportItem(false, r)))),
       more
     ].filter(Boolean)
   }
