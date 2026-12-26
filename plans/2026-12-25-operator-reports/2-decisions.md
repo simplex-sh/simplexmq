@@ -79,7 +79,7 @@ Webhook:
 - D84 (Q87). The comments of the settings in the generated ini file are "Each new report is sent to this address as a JSON POST request, retried until it is accepted." and "Authorization of these requests: basic <user>:<password> or bearer <token>. http is allowed with it only to localhost." The console text of the import is "Importing <n> reports of <m> reported queues..." sh, decision page, 2026-12-26.
 - D85 (Q80). The webhook worker is run with the threads of the server and is stopped before the server saves its stores. In maintenance mode, no calls are sent. The server stops on an exception of the worker, as on an exception of another thread. sh, decision page, 2026-12-26.
 - D86 (Q82). Each failed attempt is logged as a warning "report webhook: report <id> not sent, <error>", at most once for each retry interval of up to 10 minutes. A store error of the worker is logged as "report webhook: <error>", and a failed unsent mark as "report webhook: report <id> not marked unsent, <error>", also at each failed retry of the worker (D77). sh, decision page, 2026-12-26.
-- D87. The body of a call is at most 60 KB; the profiles of the further links are left out. Each link of the report is sent. sh, 2026-12-26.
+- D87. The profiles of the links of a call are included in their order while its body stays within 60 KB; the profiles of the further links are left out. Each link of the report is sent. One call is made for each report. sh, decision page and conversation, 2026-12-26.
 
 Details. Lead, 2026-12-26; accepted by sh, decision page, 2026-12-26:
 
