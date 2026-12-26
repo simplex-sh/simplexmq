@@ -17,9 +17,19 @@ data STMQueueStore q = STMQueueStore
     ...
   }
 
+data ReportCounts = ReportCounts
+  { countNew :: Int,
+    countReview :: Int,
+    countReported :: Int,
+    countBlocked :: Int,
+    countProcessed :: Int,
+    countUnlinked :: Int
+  }
+
 data SessionCommand
   = ...
   | ACGetReport QueueReportId
+  | ACGetUnlinkedReports (Maybe QueueReportId)
   | ACAddLinks (NonEmpty ContactLink) (Maybe BlockingReason) Text
   | ACBlock (NonEmpty ContactLink) BlockingInfo Text
   | ACDeleteReport QueueReportId
@@ -33,6 +43,7 @@ data LinkAction
 data AdminResponse
   = ...
   | ARReport (QueueReportId, QueueReport) [AdminLink] (Maybe Int)
+  | ARUnlinkedReports ReportCounts [(QueueReportId, QueueReport)] (Maybe Int)
   | ARLinkErrors [(ContactLink, AdminError)]
   | ...
 
@@ -69,7 +80,7 @@ data ReportsWeb = ReportsWeb
   }
 ```
 
-`reports` holds the links of a queue, newest report first. `storedReports` holds each report and the queues it is linked to. `webhookTimeout` is `reportWebhookTimeout`, 10 s, in Main.hs; tests set a shorter one. `unmarkedReports` holds the reports whose unsent mark was not saved.
+`reports` holds the links of a queue, newest report first. `storedReports` holds each report and the queues it is linked to; an empty set marks a report without links. `countUnlinked` is the number of reports without links. `webhookTimeout` is `reportWebhookTimeout`, 10 s, in Main.hs; tests set a shorter one. `unmarkedReports` holds the reports whose unsent mark was not saved.
 
 `QueueStoreClass`:
 
@@ -77,6 +88,8 @@ data ReportsWeb = ReportsWeb
 addQueueReport :: s -> q -> ContactLink -> Either QueueReport QueueReportId -> IO (Either ErrorType QueueReportId)
 addAdminReport :: s -> q -> ContactLink -> Either QueueReport QueueReportId -> ReportStatus -> SystemSeconds -> IO (Either ErrorType QueueReportId)
 getReport :: s -> QueueReportId -> IO (Either ErrorType (Maybe (QueueReport, [ReportedQueue])))
+getUnlinkedReports :: s -> Maybe QueueReportId -> Int -> IO (Either ErrorType [(QueueReportId, QueueReport)])
+getReportCounts :: s -> IO (Either ErrorType ReportCounts)
 getReportReason :: s -> ReportedQueueId -> IO (Either ErrorType (Maybe BlockingReason))
 deleteQueueReport :: s -> QueueReportId -> IO (Either ErrorType ())
 removeFromReports :: s -> ReportedQueueId -> IO (Either ErrorType ())
@@ -84,7 +97,7 @@ getUnsentReport :: s -> IO (Either ErrorType (Maybe QueueReportId))
 setReportSent :: s -> QueueReportId -> Bool -> IO (Either ErrorType ())
 ```
 
-With `Left`, a new report is added and linked to the queue; with `Right`, an existing report is linked. A queue already linked to the report is left unchanged. `addReviewedQueue` and `deleteQueueReports` are removed.
+With `Left`, a new report is added and linked to the queue; with `Right`, an existing report is linked. A queue already linked to the report is left unchanged. `addReviewedQueue` and `deleteQueueReports` are removed. `getUnlinkedReports` returns the reports without links whose IDs are below the given ID, newest first, up to the given number.
 
 Server.hs:
 
@@ -115,8 +128,8 @@ Report:
 | form on `/report` | one report, linked to every accepted queue of the form |
 | Review all, Block all, Block selected | one report of the operator, linked to every queue of the action |
 | Review or Block of one link | one report of the operator with one link |
-| its last link removed by Remove from all reports | report kept without links |
-| its last link removed under the limit of 200 links of a queue | report deleted |
+| its last link removed by Remove from all reports | report kept without links, listed on the tab Without links |
+| its last link removed under the limit of 200 links of a queue | report deleted; in PostgreSQL, while another transaction holds it, kept without links and listed on the tab Without links |
 | Delete report | report and all its links deleted |
 
 Sent mark of a report:
@@ -197,7 +210,10 @@ sequenceDiagram
     B->>Q: blockQueue, status of an existing reported queue
     W->>Q: addAdminReport, status Blocked: Left report for the first blocked link, Right report ID for the further ones
     opt queue found by its link
-      W->>Q: updateReportedLink, its error ignored
+      W->>Q: updateReportedLink
+      opt link not saved
+        W->>W: link and error added to linkErrors, report ID kept for the further links
+      end
     end
   end
   W->>Q: completeReport: report marked unsent, when report_webhook is set
@@ -211,6 +227,22 @@ completeReport rId, when report_webhook is set:
   setReportSent rId False: Left -> error logged, rId added to unmarkedReports
   fill reportSaved
 ```
+
+Tabs of the admin page, in this order, and the views they open:
+
+```mermaid
+flowchart LR
+  N["New #new"] --> R["In review #review"]
+  R --> RA["Reported again #reported"]
+  RA --> B["Blocked #blocked"]
+  B --> P["Processed #processed"]
+  P --> U["Without links #unlinked, while countUnlinked > 0"]
+  U --> A["Add links #add"]
+  U -->|Open report| RP["report page #report=id"]
+  RP -->|Delete report| N
+```
+
+The view `#unlinked` is opened with `getUnlinkedReports` and `null`, then with the ID of the last received report, until the shown number of reports, 100 at first, is reached or a page has fewer than 100 reports; "Show <n> more" raises that number by 100, as in the other lists. Each report is shown as on a queue's page, without the mark "New". The tab is left out of the bar when `unlinked` is 0; the view at `#unlinked` then shows "No reports without links."
 
 Link and profile of a reported queue, for the admin page and for the call (`reportedLinkState`):
 
@@ -272,12 +304,13 @@ Admin JSON:
 | Command | `data` | Response |
 |---|---|---|
 | `getReport` | report ID | `report`: `[[id, report], links, blocks left]` |
+| `getUnlinkedReports` | `null`, or a report ID: the reports below it | `unlinkedReports`: `[counts, [[id, report]], blocks left]` |
 | `addLinks` | `[links, reason, comment]`; reason `"spam"`, `"content"` or `null` | `linkErrors`: `[[link, error]]` |
 | `block` | `[links, {reason, notice}, comment]` | `linkErrors`: `[[link, error]]` |
 | `deleteReport` | report ID | `ok` |
 | `removeFromReports` | reported queue ID | `ok` |
 
-The comment of `addLinks` and `block` is cleaned as the comment of `/report`: NUL characters are removed, CRLF becomes LF, and spaces at both ends are removed. A cleaned comment longer than 1000 characters is refused with the error `comment`. Reports have `fromAdmin: true|false`. A link has `reportReason` when a report of its queue has Spam or Content.
+The comment of `addLinks` and `block` is cleaned as the comment of `/report`: NUL characters are removed, CRLF becomes LF, and spaces at both ends are removed. A cleaned comment longer than 1000 characters is refused with the error `comment`. Reports have `fromAdmin: true|false`. A link has `reportReason` when a report of its queue has Spam or Content. The counts of `links` and `unlinkedReports` have `unlinked`, from `countUnlinked`. In `linkErrors` of `addLinks` and `block`, a link whose saved link is not updated has the error of the store, and its action and report are kept.
 
 Admin page addresses: `#reports=<queue ID>` shows a queue and its reports; `#report=<report ID>` shows a report and its queues.
 
@@ -299,12 +332,26 @@ Authorization: <report_webhook_auth>
 
 `Authorization` is left out without `report_webhook_auth`. Redirects are not followed.
 
+Size of the body (`webhookBody`, `maxWebhookBodySize` = 61440 bytes): the body of a call is at most 60 KB; the profiles of the further links are left out. `content` is added to the links in the order of `queues` while the encoded body stays within that size; from the first link whose `content` would exceed it, that link and every later link are sent without `content`. Every link is sent.
+
+```mermaid
+flowchart TD
+  Q[n links of the report] --> K[k = n]
+  K --> E[body encoded: content for the first k links]
+  E -->|at most 61440 bytes| S[POST]
+  E -->|above 61440 bytes, k > 1| D[k - 1]
+  D --> E
+  E -->|above 61440 bytes, k = 1| Z[body encoded without content]
+  Z --> S
+```
+
 Settings:
 
 | Setting | Check | Error at start |
 |---|---|---|
 | `report_webhook` | `validateUrl` | `Error: [WEB] report_webhook: <reason>` |
 | `report_webhook_auth` | `parseRpcAuth` | `Error: [WEB] report_webhook_auth: <reason>` |
+| `report_webhook_auth` without `report_webhook` | `reportWebhookConfig` | `Error: [WEB] report_webhook_auth is set without report_webhook` |
 
 An empty port is refused by `validateUrl` also for `resolver_endpoint`.
 
@@ -377,29 +424,31 @@ A new reported queue is inserted with `last_report_id` 0, and it is set by its f
 
 Locks, in this order: the row of `msg_queues` of the queue when a report is added to it or linked to it; the row of `queue_reports` (`FOR UPDATE`) when a report is linked to a further queue or deleted; then the rows of `reported_queues`. With the deletion of a report, only the queues whose links were deleted are adjusted. Under the limit of 200 links, a report left without links is deleted only when no other transaction holds that report (`SKIP LOCKED`).
 
+Reports without links are selected from `queue_reports` with `NOT EXISTS` of a row of `queue_report_queues`, ordered by `queue_report_id` descending, below the ID of the request; `countUnlinked` is counted by the same condition in the transaction of the other counts.
+
 At the import from a store log, the identity of `queue_reports` is set above every report ID and every `status_report_id`, and reported queues are inserted with their numbers (`OVERRIDING SYSTEM VALUE`) and with `last_report_id` of their newest link, with the identity of `reported_queues` set above every number and the `RQLAST` number.
 
 ## 6. Changes by module
 
 | Module | Change |
 |---|---|
-| `QueueStore.hs` | `fromAdmin`, its store log encoding, `checkAdminReport`; `droppedReport` in place of `addStoredReport`; `isNewReport` exported; `isBlockedQueue` removed |
-| `QueueStore/Types.hs` | `addQueueReport`, `addAdminReport`, `getReport`, `getReportReason`, `deleteQueueReport`, `removeFromReports`, `getUnsentReport`, `setReportSent`; `addReviewedQueue` and `deleteQueueReports` removed |
-| `QueueStore/STM.hs` | reports and links, deletion rules, restore of pending queues, `clearDeletedRecipients`, next report number, `unsentReports` changed after the store log write |
-| `QueueStore/Postgres.hs` | `queue_report_queues`, `from_admin`, `last_report_id`, `webhook_sent`, deletion rules, import of reported queues with their numbers, import and export with the sequences of `queue_reports` and `reported_queues` |
+| `QueueStore.hs` | `fromAdmin`, its store log encoding, `checkAdminReport`; `droppedReport` in place of `addStoredReport`; `isNewReport` exported; `isBlockedQueue` removed; `countUnlinked` |
+| `QueueStore/Types.hs` | `addQueueReport`, `addAdminReport`, `getReport`, `getUnlinkedReports`, `getReportReason`, `deleteQueueReport`, `removeFromReports`, `getUnsentReport`, `setReportSent`; `addReviewedQueue` and `deleteQueueReports` removed |
+| `QueueStore/STM.hs` | reports and links, deletion rules, restore of pending queues, `clearDeletedRecipients`, next report number, `unsentReports` changed after the store log write, reports without links and their count |
+| `QueueStore/Postgres.hs` | `queue_report_queues`, `from_admin`, `last_report_id`, `webhook_sent`, deletion rules, import of reported queues with their numbers, import and export with the sequences of `queue_reports` and `reported_queues`, reports without links and their count |
 | `QueueStore/Postgres/Migrations.hs`, `server_schema.sql` | migrations above |
 | `StoreLog.hs` | `RNEW` with `unsent`, `RLINK`, `RDROP`, `RUNLINK`, `RLAST`, `RQLAST`, `RSENT` and `RUNSENT` records |
 | `StoreLog/ReadWrite.hs` | reports and links, pending queues during restore, recipient IDs of deleted queues removed at the end of the restore, old `REPORT` counted as new |
 | `Server.hs` | further threads of `runSMPServerEnv` |
-| `Server/Main.hs` | import and export of reports and links; webhook settings, the threads of the reports page as further threads; empty port |
+| `Server/Main.hs` | import and export of reports and links; webhook settings, `report_webhook_auth` refused without `report_webhook`, the threads of the reports page as further threads; empty port |
 | `Main/Init.hs` | webhook settings as comments |
 | `Names/HttpResolver.hs` | `authHeader` exported |
-| `Web/Reports.hs` | one report for each form, `getReport`, `addLinks` and `block` with links and comment, `deleteReport` with a report ID, `removeFromReports`, `reportReason`, comment length, limit of 20 links; `ReportWebhook`, `completeReport`, worker with the retry of unsent marks, `reportsWebThreads`, request, `reportedLinkState`; `LinkAction` for Review and Block of admin links |
-| `admin.js` | Reason and Comment fields on Add links, Comment in the Block dialog, preselected Block reason, one request and one report for Review all, Block all and Block selected, report page with the heading "Report" and Delete report, "Open report" on a queue's page, "Remove from all reports", "Operator" in reports |
+| `Web/Reports.hs` | one report for each form, `getReport`, `addLinks` and `block` with links and comment, `deleteReport` with a report ID, `removeFromReports`, `reportReason`, comment length, limit of 20 links; `ReportWebhook`, `completeReport`, worker with the retry of unsent marks, `reportsWebThreads`, request, `reportedLinkState`; `LinkAction` for Review and Block of admin links; the error of the saved link in `linkErrors`; `getUnlinkedReports`; the size of the body of a call |
+| `admin.js` | Reason and Comment fields on Add links, Comment in the Block dialog, preselected Block reason, one request and one report for Review all, Block all and Block selected, report page with the heading "Report" and Delete report, "Open report" on a queue's page, "Remove from all reports", "Operator" in reports, the tab Without links |
 
 ## 7. Tests
 
-| Rule or answer | Test |
+| Rule or decision | Test |
 |---|---|
 | R1 | `testReportLists`, `testDeleteReports`, `testOldSchemaMigration`, store log cases of old logs, schema dump |
 | R2 | `testAdminCommands` (`reportReason`), `testAdminJSON` |
@@ -417,25 +466,28 @@ At the import from a store log, the identity of `queue_reports` is set above eve
 | R14 | `testReportLimit`, `testStoreLogRestart`, store log cases of the oldest link above the limit |
 | R15 | `testWebhookCalls`, `testReportWebhook`, `smpServerTestStatic` |
 | R16 | `testWebhookRetries`, `testWebhookReceiverDown`, `testWebhookTimeout`, `testWebhookRestart` in both stores, `testUnsentReports`, `testUnsentReportsRestart` in both stores |
-| Q80 | `testExtraThreadsStop`, `testExtraThreadError`, `testMaintenanceThreads` |
-| Q75 | `testUnsentMarkRetryLog`, `testUnsentMarkRetryDB` |
-| Q84, D43 | `testStoreLogRestart`, `testRecordEncoding`, `testLastReportedQueueExport`, store log cases of removed reported queues |
-| Q58 | store log case of a reported queue above a removed lower number, imported and exported in PostgreSQL |
+| D85 | `testExtraThreadsStop`, `testExtraThreadError`, `testMaintenanceThreads` |
+| D77 | `testUnsentMarkRetryLog`, `testUnsentMarkRetryDB` |
+| D72, D43 | `testStoreLogRestart`, `testRecordEncoding`, `testLastReportedQueueExport`, store log cases of removed reported queues |
+| D73 | store log case of a reported queue above a removed lower number, imported and exported in PostgreSQL |
 | Queue deleted before the first link of its reported queue | store log cases of a DELETE before `RLINK` and before the old `REPORT` |
-| Q78, D30 | `testReportWebhook` (links typed out of order, a profile that cannot be read) |
-| R17, Q59, Q60 | `testSentMarkMigration`, `testRecordEncoding`, store log cases of old and unsent reports, `testReportWebhook` |
-| R18, Q63 | `testStartInvalidAdminSettings`, `validateUrlSpec` |
+| D67, D30 | `testReportWebhook` (links typed out of order, a profile that cannot be read) |
+| R17, D74, D75 | `testSentMarkMigration`, `testRecordEncoding`, store log cases of old and unsent reports, `testReportWebhook` |
+| R18, D81, D83 | `testStartInvalidAdminSettings`, `validateUrlSpec` |
 | R19 | `testReportWebhook` |
 | R20 | `testAddLinks`, `testAdminCommands` |
 | R21 | `testWebhookCalls`, `testReportWebhook`, `testWebhookReceiverDown`, `testStartInvalidAdminSettings` (authorization over http), `testWebhookRetries` (redirect) |
 | R22 | `testOldSchemaMigration`, store log cases of old logs |
 | R23 | `testAddLinks`, `testAdminCommands` |
-| Q31 | `testDownMigration` |
+| D70 | `testDownMigration` |
 | D17, old store logs | store log case of an old report after a status change |
-| Q61 | `testWebhookCalls` |
-| Q62, D31, D37 | `testReportWebhook`, `testWebhookCalls` |
-| D37, Q69 | `testAddLinks`, `testAdminCommands`, `testBlockQuota`, `testAdminJSON` |
+| D79 | `testWebhookCalls` |
+| D80, D31, D37 | `testReportWebhook`, `testWebhookCalls` |
+| D37, D65 | `testAddLinks`, `testAdminCommands`, `testBlockQuota`, `testAdminJSON` |
 | D46 | `testUnsentReports`, `testUnsentReportsRestart` in both stores, store log case of a report without `RUNSENT` |
+| R11, D68, D47 | `testSharedReports` and `testUnlinkedReports` in both stores, `testKeptDroppedReport`, `testAdminJSON`, the counts of `reportLists` |
+| R25, D71 | `testSavedLinkError` |
+| R24, D87 | `testWebhookBodySize` |
 
 ## 8. Order of work
 
