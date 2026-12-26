@@ -35,7 +35,6 @@
   let listSize = LIST_PAGE
   let blocksLeft = null
   let selected = new Set()
-  let unlinkedReportHash = null
   let reportBack = "#new"
 
   class AdminError extends Error {
@@ -332,11 +331,11 @@
 
   const reportText = ({reason, reportedAt, fromAdmin}) => `${fromAdmin ? "Operator · " : ""}${reasonText(reason)} · ${timeText(reportedAt)}`
 
-  const reportItem = (isNew, [reportId, report], open) =>
+  const reportItem = (isNew, [reportId, report]) =>
     h("li", {tabindex: "-1"},
       h("div", {class: "reports-item"},
         h("span", {class: "reports-meta"}, isNew ? h("strong", {class: "reports-new"}, "New") : null, `${isNew ? " · " : ""}${reportText(report)}`),
-        h("a", {href: "#report=" + reportId, click: open}, "Open report")),
+        h("a", {href: "#report=" + reportId}, "Open report")),
       report.comment ? h("span", {class: "reports-comment"}, report.comment) : null)
 
   const reportView = (reported, r) => reportItem(r[0] > reported.statusReportId, r)
@@ -447,9 +446,7 @@
       : null
     return [
       adminBar(counts, "unlinked"),
-      h("article", {class: "reports-entry", tabindex: "-1"}, h("ul", {class: "reports-list"}, reports.map((r) => reportItem(false, r, () => {
-        unlinkedReportHash = "#report=" + r[0]
-      })))),
+      h("article", {class: "reports-entry", tabindex: "-1"}, h("ul", {class: "reports-list"}, reports.map((r) => reportItem(false, r)))),
       more
     ].filter(Boolean)
   }
@@ -601,8 +598,7 @@
     const dialog = document.querySelector("dialog[open]")
     if (dialog) dialog.close()
     listSize = LIST_PAGE
-    reportBack = location.hash === unlinkedReportHash ? "#unlinked" : "#new"
-    unlinkedReportHash = null
+    reportBack = shownHash === "#unlinked" ? "#unlinked" : "#new"
     showAndFocus()
   })
   show()
