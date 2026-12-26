@@ -963,7 +963,7 @@ testWebhookTimeout st = do
 
 testWebhookBodySize :: HasTestEnv => IO ()
 testWebhookBodySize = do
-  let longText = T.replicate 14000 "a"
+  let longText = T.replicate 13000 "a"
       profile n = LinkContent {displayName = tshow n, fullName = "", shortDescr = Nothing, description = Just longText, image = Just LINotShown, message = Nothing}
       bodyOf ns = webhookBody 1 (queueReport Nothing "" 1000) $ map (\n -> (testLink n, Just $ profile n)) ns
       reportOf = reportJson 1 "other" "" False "1970-01-01T00:16:40Z"
